@@ -1,9 +1,15 @@
 
 import React, { useState, useMemo } from 'react';
 import LifeKLineChart from './components/LifeKLineChart';
+import CandleChart from './components/CandleChart';
+import { monthChartProps, weekChartProps, yearChartProps } from './components/klineCharts';
 import AnalysisResult from './components/AnalysisResult';
 import ImportDataMode from './components/ImportDataMode';
-import { LifeDestinyResult } from './types';
+import { DetailForecast, LifeDestinyResult } from './types';
+import { aggregateWeeks, buildDailyPath, shortDate } from './utils/detailKLine';
+import { toExportJson, toLifeDestinyResult } from './utils/parseResult';
+import { escapeHtml, monthTableHtml, weekTableHtml } from './utils/reportTables';
+import { renderSvgMarkup } from './utils/staticChart';
 import { Sparkles, AlertCircle, Download, Printer, Trophy, FileDown, FileUp } from 'lucide-react';
 
 const App: React.FC = () => {
@@ -11,41 +17,29 @@ const App: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [userName, setUserName] = useState<string>('');
 
+  // 流月 → 流日 → 流周（打印和保存网页的明细表要用）
+  const detailDays = useMemo(
+    () => (result?.detail ? buildDailyPath(result.detail, result.analysis.bazi) : []),
+    [result],
+  );
+  const detailWeeks = useMemo(() => aggregateWeeks(detailDays), [detailDays]);
+
   // 处理导入数据
   const handleDataImport = (data: LifeDestinyResult) => {
     setResult(data);
-    setUserName('');
+    setUserName(data.profile?.name || '');
     setError(null);
+  };
+
+  const handleDetailChange = (detail: DetailForecast) => {
+    setResult(prev => (prev ? { ...prev, detail } : prev));
   };
 
   // 导出为 JSON 文件
   const handleExportJson = () => {
     if (!result) return;
 
-    const exportData = {
-      bazi: result.analysis.bazi,
-      summary: result.analysis.summary,
-      summaryScore: result.analysis.summaryScore,
-      personality: result.analysis.personality,
-      personalityScore: result.analysis.personalityScore,
-      industry: result.analysis.industry,
-      industryScore: result.analysis.industryScore,
-      fengShui: result.analysis.fengShui,
-      fengShuiScore: result.analysis.fengShuiScore,
-      wealth: result.analysis.wealth,
-      wealthScore: result.analysis.wealthScore,
-      marriage: result.analysis.marriage,
-      marriageScore: result.analysis.marriageScore,
-      health: result.analysis.health,
-      healthScore: result.analysis.healthScore,
-      family: result.analysis.family,
-      familyScore: result.analysis.familyScore,
-      crypto: result.analysis.crypto,
-      cryptoScore: result.analysis.cryptoScore,
-      cryptoYear: result.analysis.cryptoYear,
-      cryptoStyle: result.analysis.cryptoStyle,
-      chartPoints: result.chartData,
-    };
+    const exportData = toExportJson(result);
 
     const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -67,40 +61,10 @@ const App: React.FC = () => {
     reader.onload = (e) => {
       try {
         const content = e.target?.result as string;
-        const data = JSON.parse(content);
-
-        if (!data.chartPoints || !Array.isArray(data.chartPoints)) {
-          throw new Error('无效的数据格式：缺少 chartPoints');
-        }
-
-        const importedResult: LifeDestinyResult = {
-          chartData: data.chartPoints,
-          analysis: {
-            bazi: data.bazi || [],
-            summary: data.summary || "无摘要",
-            summaryScore: data.summaryScore || 5,
-            personality: data.personality || "无性格分析",
-            personalityScore: data.personalityScore || 5,
-            industry: data.industry || "无",
-            industryScore: data.industryScore || 5,
-            fengShui: data.fengShui || "建议多亲近自然，保持心境平和。",
-            fengShuiScore: data.fengShuiScore || 5,
-            wealth: data.wealth || "无",
-            wealthScore: data.wealthScore || 5,
-            marriage: data.marriage || "无",
-            marriageScore: data.marriageScore || 5,
-            health: data.health || "无",
-            healthScore: data.healthScore || 5,
-            family: data.family || "无",
-            familyScore: data.familyScore || 5,
-            crypto: data.crypto || "暂无交易分析",
-            cryptoScore: data.cryptoScore || 5,
-            cryptoYear: data.cryptoYear || "待定",
-            cryptoStyle: data.cryptoStyle || "现货定投",
-          },
-        };
+        const importedResult = toLifeDestinyResult(JSON.parse(content));
 
         setResult(importedResult);
+        setUserName(importedResult.profile?.name || '');
         setError(null);
       } catch (err: any) {
         setError(`文件解析失败：${err.message}`);
@@ -130,10 +94,41 @@ const App: React.FC = () => {
       hour12: false
     });
 
-    // 1. 获取图表 SVG (Recharts 生成的是 SVG)
-    const chartContainer = document.querySelector('.recharts-surface');
-    // 如果找不到 chart，给一个提示文本
-    const chartSvg = chartContainer ? chartContainer.outerHTML : '<div style="padding:20px;text-align:center;">图表导出失败，请截图保存</div>';
+    // 1. 在屏幕外按固定尺寸重新渲染图表，取出 SVG（不受页面上当前选中年线/月线/周线影响）
+    const detail = result.detail;
+    const staticSize = { width: 1100, height: 480, animate: false };
+    const svgOrFallback = (svg: string) =>
+      svg || '<div style="padding:20px;text-align:center;">图表导出失败，请截图保存</div>';
+    const chartSvg = svgOrFallback(renderSvgMarkup(
+      <CandleChart
+        {...yearChartProps(result.chartData, { detailRange: detail ? [detail.startYear, detail.endYear] : [0, -1], hasDetail: Boolean(detail) })}
+        {...staticSize}
+      />,
+    ));
+    const monthSvg = detail ? svgOrFallback(renderSvgMarkup(
+      <CandleChart {...monthChartProps(detail.monthPoints, { filter: 'all', days: detailDays, chartData: result.chartData })} {...staticSize} />,
+    )) : '';
+    const weekSvg = detail ? svgOrFallback(renderSvgMarkup(
+      <CandleChart {...weekChartProps(detailWeeks, { filter: 'all', chartData: result.chartData })} {...staticSize} />,
+    )) : '';
+    const detailChartsHtml = detail ? `
+    <div class="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+      <div class="flex items-center gap-2 mb-6">
+        <div class="w-1 h-6 bg-indigo-600 rounded-full"></div>
+        <h3 class="text-xl font-bold text-gray-800 font-serif-sc">流月K线（${detail.startYear}–${detail.endYear}）</h3>
+      </div>
+      <div class="w-full overflow-hidden flex justify-center py-4">${monthSvg}</div>
+      <p class="text-center text-xs text-gray-400 mt-2">月线由 AI 逐月详批${detail.alignedToYear ? '，已按年线校准' : ''}；喜用 ${escapeHtml(detail.xiYongShen.join(''))} · 忌 ${escapeHtml(detail.jiShen.join(''))}。</p>
+    </div>
+    <div class="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
+      <div class="flex items-center gap-2 mb-6">
+        <div class="w-1 h-6 bg-indigo-600 rounded-full"></div>
+        <h3 class="text-xl font-bold text-gray-800 font-serif-sc">流周K线（${detail.startYear}–${detail.endYear}）</h3>
+      </div>
+      <div class="w-full overflow-hidden flex justify-center py-4">${weekSvg}</div>
+      <p class="text-center text-xs text-gray-400 mt-2">周线按每天的流日干支与喜用神在月线范围内推算，周一至周日为一根。</p>
+    </div>` : '';
+    const detailTablesHtml = detail ? monthTableHtml(detail, result.chartData) + weekTableHtml(detailWeeks, detail) : '';
 
     // 2. 获取命理分析部分的 HTML
     const analysisContainer = document.getElementById('analysis-result-container');
@@ -146,13 +141,13 @@ const App: React.FC = () => {
       const trendIcon = item.close >= item.open ? '▲' : '▼';
       return `
         <tr class="border-b border-gray-100 hover:bg-gray-50 transition-colors">
-          <td class="p-3 border-r border-gray-100 text-center font-mono">${item.age}岁</td>
-          <td class="p-3 border-r border-gray-100 text-center font-bold">${item.year} ${item.ganZhi}</td>
-          <td class="p-3 border-r border-gray-100 text-center text-sm">${item.daYun || '-'}</td>
+          <td class="p-3 border-r border-gray-100 text-center font-mono">${escapeHtml(item.age)}岁</td>
+          <td class="p-3 border-r border-gray-100 text-center font-bold">${escapeHtml(item.year)} ${escapeHtml(item.ganZhi)}</td>
+          <td class="p-3 border-r border-gray-100 text-center text-sm">${escapeHtml(item.daYun || '-')}</td>
           <td class="p-3 border-r border-gray-100 text-center font-bold ${scoreColor}">
-            ${item.score} <span class="text-xs">${trendIcon}</span>
+            ${escapeHtml(item.score)} <span class="text-xs">${trendIcon}</span>
           </td>
-          <td class="p-3 text-sm text-gray-700 text-justify leading-relaxed">${item.reason}</td>
+          <td class="p-3 text-sm text-gray-700 text-justify leading-relaxed">${escapeHtml(item.reason)}</td>
         </tr>
       `;
     }).join('');
@@ -222,6 +217,9 @@ const App: React.FC = () => {
       <p class="text-center text-xs text-gray-400 mt-2">注：图表K线颜色根据运势涨跌绘制，数值越高代表运势越强。</p>
     </div>
 
+    <!-- Month / Week Charts -->
+    ${detailChartsHtml}
+
     <!-- Analysis Cards -->
     <div class="space-y-8">
        ${analysisHtml}
@@ -229,6 +227,7 @@ const App: React.FC = () => {
 
     <!-- Detailed Table -->
     ${detailedTableHtml}
+    ${detailTablesHtml}
 
     <!-- Footer -->
     <div class="text-center text-gray-400 text-sm py-12 border-t border-gray-200 mt-12">
@@ -375,7 +374,7 @@ const App: React.FC = () => {
               <div className="flex flex-col gap-1">
                 <h3 className="text-xl font-bold text-gray-700 flex items-center gap-2">
                   <span className="w-1 h-6 bg-indigo-600 rounded-full"></span>
-                  流年大运走势图 (100年)
+                  流年大运走势图 (年线 100 年 · 月线 / 周线 近三年)
                 </h3>
                 {peakYearItem && (
                   <p className="text-sm font-bold text-indigo-800 bg-indigo-50 border border-indigo-100 rounded px-2 py-1 inline-flex items-center gap-2 self-start mt-1">
@@ -390,7 +389,7 @@ const App: React.FC = () => {
                 <span className="text-red-600 font-bold">红色K线</span> 代表运势下跌（凶）。
                 <span className="text-red-500 font-bold">★</span> 标记为全盘最高运势点。
               </p>
-              <LifeKLineChart data={result.chartData} />
+              <LifeKLineChart result={result} onDetailChange={handleDetailChange} />
             </section>
 
             {/* The Text Report */}
@@ -431,6 +430,66 @@ const App: React.FC = () => {
                   ))}
                 </tbody>
               </table>
+
+              {result.detail && (
+                <>
+                  <div className="p-4 border-b border-gray-100 bg-gray-50 flex items-center gap-2 mb-4 mt-8 break-before-page">
+                    <div className="w-1 h-5 bg-indigo-600 rounded-full"></div>
+                    <h3 className="text-xl font-bold text-gray-800 font-serif-sc">
+                      流月详批（{result.detail.startYear}–{result.detail.endYear}）
+                    </h3>
+                  </div>
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="bg-gray-100 text-gray-600 font-bold uppercase tracking-wider">
+                        <th className="p-2 border border-gray-200 text-center w-24">月份</th>
+                        <th className="p-2 border border-gray-200 text-center w-20">流月</th>
+                        <th className="p-2 border border-gray-200 text-center w-16">评分</th>
+                        <th className="p-2 border border-gray-200">运势批断</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {result.detail.monthPoints.map(m => (
+                        <tr key={`${m.year}-${m.month}`} className="border-b border-gray-100 break-inside-avoid">
+                          <td className="p-2 border border-gray-100 text-center font-mono">{m.year}年{m.month}月</td>
+                          <td className="p-2 border border-gray-100 text-center font-bold">{m.ganZhi}</td>
+                          <td className={`p-2 border border-gray-100 text-center font-bold ${m.close >= m.open ? 'text-green-600' : 'text-red-600'}`}>
+                            {m.score}
+                          </td>
+                          <td className="p-2 border border-gray-100 text-gray-700 text-justify text-xs leading-relaxed">{m.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+
+                  <div className="p-4 border-b border-gray-100 bg-gray-50 flex items-center gap-2 mb-4 mt-8 break-before-page">
+                    <div className="w-1 h-5 bg-indigo-600 rounded-full"></div>
+                    <h3 className="text-xl font-bold text-gray-800 font-serif-sc">流周一览</h3>
+                  </div>
+                  <table className="w-full text-left border-collapse text-sm">
+                    <thead>
+                      <tr className="bg-gray-100 text-gray-600 font-bold uppercase tracking-wider">
+                        <th className="p-2 border border-gray-200 text-center w-28">周次</th>
+                        <th className="p-2 border border-gray-200 text-center w-24">日期</th>
+                        <th className="p-2 border border-gray-200 text-center w-16">收盘</th>
+                        <th className="p-2 border border-gray-200">本周要点</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {detailWeeks.map(w => (
+                        <tr key={w.key} className="border-b border-gray-100 break-inside-avoid">
+                          <td className="p-2 border border-gray-100 text-center font-mono">{w.isoYear}年第{w.isoWeek}周</td>
+                          <td className="p-2 border border-gray-100 text-center">{shortDate(w.start)}–{shortDate(w.end)}</td>
+                          <td className={`p-2 border border-gray-100 text-center font-bold ${w.close >= w.open ? 'text-green-600' : 'text-red-600'}`}>
+                            {w.close}
+                          </td>
+                          <td className="p-2 border border-gray-100 text-gray-700 text-justify text-xs leading-relaxed">{w.reason}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              )}
 
               <div className="mt-8 pt-4 border-t border-gray-200 flex justify-center items-center text-xs text-gray-500">
                 <span>生成时间：{new Date().toLocaleString()}</span>

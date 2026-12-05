@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { LifeDestinyResult } from '../types';
 import { Copy, CheckCircle, AlertCircle, Upload, Sparkles, MessageSquare, ArrowRight } from 'lucide-react';
 import { BAZI_SYSTEM_INSTRUCTION } from '../constants';
+import { parseJsonLoose, toLifeDestinyResult } from '../utils/parseResult';
 
 interface ImportDataModeProps {
     onDataImport: (data: LifeDestinyResult) => void;
@@ -91,7 +92,7 @@ const ImportDataMode: React.FC<ImportDataModeProps> = ({ onDataImport }) => {
 - **ganZhi 字段**：填入该年份的**流年干支**（每年一变，例如 2024=甲辰，2025=乙巳）。
 
 任务：
-1. 确认格局与喜忌。
+1. 确认格局与喜忌（喜用五行、忌神五行分别写入 xiYongShen、jiShen）。
 2. 生成 **1-100 岁 (虚岁)** 的人生流年K线数据。
 3. 在 \`reason\` 字段中提供流年详批。
 4. 生成带评分的命理分析报告（包含性格分析、币圈交易分析、发展风水分析）。
@@ -122,60 +123,15 @@ const ImportDataMode: React.FC<ImportDataModeProps> = ({ onDataImport }) => {
         }
 
         try {
-            // 尝试从可能包含 markdown 的内容中提取 JSON
-            let jsonContent = jsonInput.trim();
-
-            // 提取 ```json ... ``` 中的内容
-            const jsonMatch = jsonContent.match(/```(?:json)?\s*([\s\S]*?)```/);
-            if (jsonMatch) {
-                jsonContent = jsonMatch[1].trim();
-            } else {
-                // 尝试找到 JSON 对象
-                const jsonStartIndex = jsonContent.indexOf('{');
-                const jsonEndIndex = jsonContent.lastIndexOf('}');
-                if (jsonStartIndex !== -1 && jsonEndIndex !== -1) {
-                    jsonContent = jsonContent.substring(jsonStartIndex, jsonEndIndex + 1);
-                }
-            }
-
-            const data = JSON.parse(jsonContent);
-
-            // 校验数据
-            if (!data.chartPoints || !Array.isArray(data.chartPoints)) {
-                throw new Error('数据格式不正确：缺少 chartPoints 数组');
-            }
-
-            if (data.chartPoints.length < 10) {
-                throw new Error('数据不完整：chartPoints 数量太少');
-            }
-
-            // 转换为应用所需格式
-            const result: LifeDestinyResult = {
-                chartData: data.chartPoints,
-                analysis: {
-                    bazi: data.bazi || [],
-                    summary: data.summary || "无摘要",
-                    summaryScore: data.summaryScore || 5,
-                    personality: data.personality || "无性格分析",
-                    personalityScore: data.personalityScore || 5,
-                    industry: data.industry || "无",
-                    industryScore: data.industryScore || 5,
-                    fengShui: data.fengShui || "建议多亲近自然，保持心境平和。",
-                    fengShuiScore: data.fengShuiScore || 5,
-                    wealth: data.wealth || "无",
-                    wealthScore: data.wealthScore || 5,
-                    marriage: data.marriage || "无",
-                    marriageScore: data.marriageScore || 5,
-                    health: data.health || "无",
-                    healthScore: data.healthScore || 5,
-                    family: data.family || "无",
-                    familyScore: data.familyScore || 5,
-                    crypto: data.crypto || "暂无交易分析",
-                    cryptoScore: data.cryptoScore || 5,
-                    cryptoYear: data.cryptoYear || "待定",
-                    cryptoStyle: data.cryptoStyle || "现货定投",
-                },
-            };
+            // 兼容 markdown 代码块与前后说明文字；同时记下本次填写的命主信息，供之后生成流月提示词
+            const data = parseJsonLoose(jsonInput);
+            const result: LifeDestinyResult = toLifeDestinyResult(data, {
+                name: baziInfo.name || undefined,
+                gender: baziInfo.gender === 'Female' ? 'Female' : 'Male',
+                birthYear: baziInfo.birthYear || undefined,
+                startAge: baziInfo.startAge || undefined,
+                firstDaYun: baziInfo.firstDaYun || undefined,
+            });
 
             onDataImport(result);
         } catch (err: any) {

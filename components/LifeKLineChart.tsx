@@ -1,244 +1,160 @@
-
-import React from 'react';
-import {
-  ComposedChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  ReferenceLine,
-  Label,
-  LabelList
-} from 'recharts';
-import { KLinePoint } from '../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Info, RefreshCw } from 'lucide-react';
+import CandleChart from './CandleChart';
+import DetailForecastPanel from './DetailForecastPanel';
+import { YearFilter, monthChartProps, weekChartProps, yearChartProps } from './klineCharts';
+import { DetailForecast, KLineTimeframe, LifeDestinyResult } from '../types';
+import { DETAIL_YEAR_COUNT, aggregateWeeks, buildDailyPath, currentPeriodKeys } from '../utils/detailKLine';
+import { defaultDetailStartYear } from '../utils/detailPrompt';
 
 interface LifeKLineChartProps {
-  data: KLinePoint[];
+  result: LifeDestinyResult;
+  onDetailChange: (detail: DetailForecast) => void;
 }
 
-const CustomTooltip = ({ active, payload }: any) => {
-  if (active && payload && payload.length) {
-    const data = payload[0].payload as KLinePoint;
-    const isUp = data.close >= data.open;
-    return (
-      <div className="bg-white/95 backdrop-blur-sm p-5 rounded-xl shadow-2xl border border-gray-200 z-50 w-[320px] md:w-[400px]">
-        {/* Header */}
-        <div className="flex justify-between items-start mb-3 border-b border-gray-100 pb-2">
-          <div>
-            <p className="text-xl font-bold text-gray-800 font-serif-sc">
-              {data.year} {data.ganZhi}年 <span className="text-base text-gray-500 font-sans">({data.age}岁)</span>
-            </p>
-            <p className="text-sm text-indigo-600 font-medium mt-1">
-              大运：{data.daYun || '未知'}
-            </p>
-          </div>
-          <div className={`text-base font-bold px-2 py-1 rounded ${isUp ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-            {isUp ? '吉 ▲' : '凶 ▼'}
-          </div>
-        </div>
+const TABS: Array<{ key: KLineTimeframe; label: string }> = [
+  { key: 'year', label: '年线' },
+  { key: 'month', label: '月线' },
+  { key: 'week', label: '周线' },
+];
 
-        {/* Data Grid */}
-        <div className="grid grid-cols-4 gap-2 text-xs text-gray-500 mb-4 bg-gray-50 p-2 rounded">
-          <div className="text-center">
-            <span className="block scale-90">开盘</span>
-            <span className="font-mono text-gray-700 font-bold">{data.open}</span>
-          </div>
-          <div className="text-center">
-            <span className="block scale-90">收盘</span>
-            <span className="font-mono text-gray-700 font-bold">{data.close}</span>
-          </div>
-          <div className="text-center">
-            <span className="block scale-90">最高</span>
-            <span className="font-mono text-gray-700 font-bold">{data.high}</span>
-          </div>
-          <div className="text-center">
-            <span className="block scale-90">最低</span>
-            <span className="font-mono text-gray-700 font-bold">{data.low}</span>
-          </div>
-        </div>
+const LifeKLineChart: React.FC<LifeKLineChartProps> = ({ result, onDetailChange }) => {
+  const { chartData: data, analysis, detail } = result;
+  const [timeframe, setTimeframe] = useState<KLineTimeframe>('year');
+  const [yearFilter, setYearFilter] = useState<YearFilter>('all');
+  const [showPanel, setShowPanel] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const now = useMemo(() => currentPeriodKeys(), []);
 
-        {/* Detailed Reason */}
-        <div className="text-sm text-gray-700 leading-relaxed text-justify max-h-[200px] overflow-y-auto custom-scrollbar">
-          {data.reason}
-        </div>
-      </div>
-    );
-  }
-  return null;
-};
+  const startYear = detail?.startYear ?? defaultDetailStartYear();
+  const endYear = detail?.endYear ?? startYear + DETAIL_YEAR_COUNT - 1;
+  const days = useMemo(() => (detail ? buildDailyPath(detail, analysis.bazi) : []), [detail, analysis.bazi]);
+  const weeks = useMemo(() => aggregateWeeks(days), [days]);
+  const detailYears = useMemo(() => (detail ? [...new Set(detail.monthPoints.map(m => m.year))] : []), [detail]);
 
-// CandleShape with cleaner wicks
-const CandleShape = (props: any) => {
-  const { x, y, width, height, payload, yAxis } = props;
+  // 换了一份流月数据后，年份筛选回到"全部"
+  useEffect(() => { setYearFilter('all'); }, [detail]);
 
-  const isUp = payload.close >= payload.open;
-  const color = isUp ? '#22c55e' : '#ef4444'; // Green Up, Red Down
-  const strokeColor = isUp ? '#15803d' : '#b91c1c'; // Darker stroke for better visibility
-  
-  let highY = y;
-  let lowY = y + height;
-
-  if (yAxis && typeof yAxis.scale === 'function') {
-    try {
-      highY = yAxis.scale(payload.high);
-      lowY = yAxis.scale(payload.low);
-    } catch (e) {
-      highY = y;
-      lowY = y + height;
-    }
-  }
-
-  const center = x + width / 2;
-
-  // Enforce minimum body height so flat doji candles are visible
-  const renderHeight = height < 2 ? 2 : height;
-
-  return (
-    <g>
-      {/* Wick - made slightly thicker for visibility */}
-      <line x1={center} y1={highY} x2={center} y2={lowY} stroke={strokeColor} strokeWidth={2} />
-      {/* Body */}
-      <rect 
-        x={x} 
-        y={y} 
-        width={width} 
-        height={renderHeight} 
-        fill={color} 
-        stroke={strokeColor}
-        strokeWidth={1}
-        rx={1} // Slight border radius
-      />
-    </g>
-  );
-};
-
-// Custom Label Component for the Peak Star
-const PeakLabel = (props: any) => {
-  const { x, y, width, value, maxHigh } = props;
-  
-  // Only render if this value equals the global max high
-  if (value !== maxHigh) return null;
-
-  return (
-    <g>
-      {/* Red Star Icon */}
-      <path
-        d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"
-        transform={`translate(${x + width / 2 - 6}, ${y - 24}) scale(0.5)`}
-        fill="#ef4444" // Red-500
-        stroke="#b91c1c" // Red-700
-        strokeWidth="1"
-      />
-      {/* Score Text */}
-      <text 
-        x={x + width / 2} 
-        y={y - 28} 
-        fill="#b91c1c" 
-        fontSize={10} 
-        fontWeight="bold" 
-        textAnchor="middle"
-      >
-        {value}
-      </text>
-    </g>
-  );
-};
-
-const LifeKLineChart: React.FC<LifeKLineChartProps> = ({ data }) => {
-  const transformedData = data.map(d => ({
-    ...d,
-    bodyRange: [Math.min(d.open, d.close), Math.max(d.open, d.close)],
-    // Helper for labelling: we label the 'high' point
-    labelPoint: d.high
-  }));
-
-  // Identify Da Yun change points to draw reference lines
-  const daYunChanges = data.filter((d, i) => {
-    if (i === 0) return true;
-    return d.daYun !== data[i-1].daYun;
-  });
-
-  // Calculate Global Max High for the peak label
-  const maxHigh = data.length > 0 ? Math.max(...data.map(d => d.high)) : 100;
+  const drillDown = (year: number) => {
+    setTimeframe('month');
+    setYearFilter(detail && detailYears.includes(year) ? year : 'all');
+  };
 
   if (!data || data.length === 0) {
     return <div className="h-[500px] flex items-center justify-center text-gray-400">无数据</div>;
   }
 
+  const showDetailPanel = timeframe !== 'year' && (!detail || showPanel);
+  const chartProps = showDetailPanel
+    ? null
+    : timeframe === 'year'
+      ? yearChartProps(data, { detailRange: [startYear, endYear], hasDetail: Boolean(detail), onDrill: drillDown })
+      : timeframe === 'month'
+        ? monthChartProps(detail!.monthPoints, { filter: yearFilter, days, chartData: data, nowKey: now.month })
+        : weekChartProps(weeks, { filter: yearFilter, chartData: data, nowKey: now.week });
+
+  const rangeText = `${startYear}–${endYear}`;
+  const title =
+    timeframe === 'year' ? '人生流年大运K线图' : timeframe === 'month' ? `流月K线 · ${rangeText}` : `流周K线 · ${rangeText}`;
+
+  const xiText = detail ? `喜用 ${detail.xiYongShen.join('') || '—'} · 忌 ${detail.jiShen.join('') || '—'}` : '';
+  const xiNote = detail?.xiJiSource === 'inferred' ? '（AI 未给出，程序按扶抑法粗算）' : '';
+
   return (
-    <div className="w-full h-[600px] bg-white p-2 md:p-6 rounded-xl border border-gray-200 shadow-sm relative">
-      <div className="mb-6 flex justify-between items-center px-2">
-        <h3 className="text-xl font-bold text-gray-800 font-serif-sc">人生流年大运K线图</h3>
+    <div className="w-full bg-white p-2 md:p-6 rounded-xl border border-gray-200 shadow-sm relative">
+      <div className="mb-4 flex flex-wrap gap-3 justify-between items-center px-2">
+        <h3 className="text-xl font-bold text-gray-800 font-serif-sc">{title}</h3>
         <div className="flex gap-4 text-xs font-medium">
-           <span className="flex items-center text-green-700 bg-green-50 px-2 py-1 rounded"><div className="w-2 h-2 bg-green-500 mr-2 rounded-full"></div> 吉运 (涨)</span>
-           <span className="flex items-center text-red-700 bg-red-50 px-2 py-1 rounded"><div className="w-2 h-2 bg-red-500 mr-2 rounded-full"></div> 凶运 (跌)</span>
+          <span className="flex items-center text-green-700 bg-green-50 px-2 py-1 rounded"><div className="w-2 h-2 bg-green-500 mr-2 rounded-full"></div> 吉运 (涨)</span>
+          <span className="flex items-center text-red-700 bg-red-50 px-2 py-1 rounded"><div className="w-2 h-2 bg-red-500 mr-2 rounded-full"></div> 凶运 (跌)</span>
         </div>
       </div>
-      
-      <ResponsiveContainer width="100%" height="90%">
-        <ComposedChart data={transformedData} margin={{ top: 30, right: 10, left: 0, bottom: 20 }}>
-          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f3f4f6" />
-          
-          <XAxis 
-            dataKey="age" 
-            tick={{fontSize: 10, fill: '#6b7280'}}
-            interval={9} 
-            axisLine={{ stroke: '#e5e7eb' }}
-            tickLine={false}
-            label={{ value: '年龄', position: 'insideBottomRight', offset: -5, fontSize: 10, fill: '#9ca3af' }} 
-          />
-          
-          <YAxis 
-            domain={[0, 'auto']} 
-            tick={{fontSize: 10, fill: '#6b7280'}}
-            axisLine={false}
-            tickLine={false}
-            label={{ value: '运势分', angle: -90, position: 'insideLeft', fontSize: 10, fill: '#9ca3af' }} 
-          />
-          
-          <Tooltip content={<CustomTooltip />} cursor={{ stroke: '#9ca3af', strokeWidth: 1, strokeDasharray: '4 4' }} />
-          
-          {/* Da Yun Reference Lines */}
-          {daYunChanges.map((point, index) => (
-             <ReferenceLine 
-               key={`dayun-${index}`} 
-               x={point.age} 
-               stroke="#cbd5e1" 
-               strokeDasharray="3 3" 
-               strokeWidth={1}
-             >
-               <Label 
-                 value={point.daYun} 
-                 position="top" 
-                 fill="#6366f1" 
-                 fontSize={10} 
-                 fontWeight="bold"
-                 className="hidden md:block"
-               />
-             </ReferenceLine>
-          ))}
 
-          <Bar 
-            dataKey="bodyRange" 
-            shape={<CandleShape />} 
-            isAnimationActive={true}
-            animationDuration={1500}
+      {/* 周期切换 + 年份筛选 */}
+      <div className="flex flex-wrap items-center gap-2 px-2 mb-3 no-print">
+        <div className="inline-flex bg-gray-100 rounded-lg p-1">
+          {TABS.map(tab => (
+            <button
+              key={tab.key}
+              onClick={() => { setTimeframe(tab.key); setNotice(null); }}
+              className={`px-3 md:px-4 py-1.5 rounded-md text-sm font-bold transition ${timeframe === tab.key ? 'bg-white text-indigo-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+            >
+              {tab.label}
+              <span className="ml-1 text-[10px] font-medium opacity-60">{tab.key === 'year' ? '100年' : rangeText}</span>
+            </button>
+          ))}
+        </div>
+
+        {timeframe !== 'year' && detail && !showPanel && detailYears.length > 1 && (
+          <div className="inline-flex flex-wrap gap-1">
+            {(['all', ...detailYears] as YearFilter[]).map(y => (
+              <button
+                key={String(y)}
+                onClick={() => setYearFilter(y)}
+                className={`px-2.5 py-1 rounded-full text-xs font-bold border transition ${yearFilter === y ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-gray-600 border-gray-200 hover:border-indigo-300'}`}
+              >
+                {y === 'all' ? '全部' : `${y}`}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {timeframe !== 'year' && detail && (
+          <button
+            onClick={() => setShowPanel(v => !v)}
+            className="ml-auto text-xs text-gray-500 hover:text-indigo-600 flex items-center gap-1 px-2 py-1"
           >
-            {/* 
-              Only show label for the global Peak 
-              We pass the computed maxHigh to the custom label component
-            */}
-             <LabelList 
-              dataKey="high" 
-              position="top" 
-              content={<PeakLabel maxHigh={maxHigh} />}
-            />
-          </Bar>
-          
-        </ComposedChart>
-      </ResponsiveContainer>
+            <RefreshCw className="w-3 h-3" />
+            {showPanel ? '返回图表' : '重新生成流月'}
+          </button>
+        )}
+      </div>
+
+      {notice && !showDetailPanel && (
+        <div className="mx-2 mb-3 text-xs text-emerald-700 bg-emerald-50 border border-emerald-100 rounded px-3 py-2">{notice}</div>
+      )}
+
+      {timeframe !== 'year' && detail && !showPanel && (
+        <p className="px-2 mb-2 text-xs text-gray-500 flex items-start gap-1.5">
+          <Info className="w-3.5 h-3.5 mt-0.5 shrink-0 text-indigo-400" />
+          {timeframe === 'month' ? (
+            <span>
+              月线：AI 逐月详批{detail.alignedToYear ? '，已按年线校准（每年 12 根月线拼起来等于该年年线）' : ''}。{xiText}{xiNote}。悬停可看本月吉日、慎日。
+            </span>
+          ) : (
+            <span>
+              周线：按每天的流日干支与喜用神（{xiText}{xiNote}）在月线范围内推算逐日走势，再按周一至周日汇总；悬停可看每天吉凶。
+            </span>
+          )}
+        </p>
+      )}
+
+      {timeframe === 'year' && (
+        <p className="px-2 mb-2 text-xs text-gray-500 no-print">
+          浅紫色区域是 {rangeText} 年：点击其中的K线，可以下钻到月线 / 周线。
+        </p>
+      )}
+
+      {showDetailPanel ? (
+        <DetailForecastPanel
+          result={result}
+          onCancel={detail ? () => setShowPanel(false) : undefined}
+          onImported={(d, salvaged) => {
+            onDetailChange(d);
+            setShowPanel(false);
+            const months = d.monthPoints.length;
+            setNotice(
+              `已导入 ${months} 个月的流月数据${salvaged ? '（回复不完整，已自动取出其中完整的月份）' : ''}${months < DETAIL_YEAR_COUNT * 12 ? `；少于 ${DETAIL_YEAR_COUNT * 12} 个月，可让 AI 补全后重新导入` : ''}。`,
+            );
+          }}
+        />
+      ) : (
+        chartProps && (
+          <div className="h-[460px] md:h-[520px]">
+            <CandleChart key={`${timeframe}-${yearFilter}`} {...chartProps} />
+          </div>
+        )
+      )}
     </div>
   );
 };
